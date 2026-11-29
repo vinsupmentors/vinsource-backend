@@ -20,6 +20,11 @@ export interface FieldSpec {
   path: string[];
   /** Wrap the finished fragment, for to-many relations: (f) => ({ demos: { some: f } }). */
   wrap?: (frag: Record<string, unknown>) => Record<string, unknown>;
+  /**
+   * To-many relation: ANDed conditions that share a `rowGroup` must be true on the SAME related row
+   * (e.g. activity status = Demo booked AND activity date = yesterday means one activity that is both).
+   */
+  rowGroup?: { key: string; wrapAll: (frags: Record<string, unknown>[]) => Record<string, unknown> };
   /** Column can be NULL — negations then also keep the NULL rows. */
   nullable?: boolean;
   /** Allowed values for select fields that are enums (guards against bad enum values reaching Prisma). */
@@ -36,8 +41,11 @@ const MAX_NODES = 60;
 const nest = (path: string[], leaf: unknown): Record<string, unknown> =>
   path.reduceRight<unknown>((acc, key) => ({ [key]: acc }), leaf) as Record<string, unknown>;
 
-const dayStart = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
-const dayEnd = (d: Date) => { const x = new Date(d); x.setHours(23, 59, 59, 999); return x; };
+// Days are India days (IST, UTC+5:30) whatever timezone the server runs in — "yesterday" must mean the user's yesterday.
+const IST_MS = 330 * 60000;
+const DAY_MS = 86400000;
+const dayStart = (d: Date) => new Date(Math.floor((d.getTime() + IST_MS) / DAY_MS) * DAY_MS - IST_MS);
+const dayEnd = (d: Date) => new Date(dayStart(d).getTime() + DAY_MS - 1);
 const asDate = (v: unknown): Date => {
   const d = new Date(String(v));
   if (isNaN(d.getTime())) throw new AppError('Invalid date in filter', 400);
@@ -45,7 +53,9 @@ const asDate = (v: unknown): Date => {
 };
 const asArray = (v: unknown): string[] => (Array.isArray(v) ? v : String(v ?? '').split(',')).map((s) => String(s).trim()).filter(Boolean);
 
-function leafFor(spec: FieldSpec, cond: Condition): Record<string, unknown> {
+const NEGATIVE_OPS = new Set(['is_not', 'not_in', 'not_contains', 'neq']);
+
+function leafFor(spec: FieldSpec, cond: Condition, unwrapped = false): Record<string, unknown> {
   const { op, value } = cond;
   const put = (leaf: unknown) => nest(spec.path, leaf);
   const negate = (frag: Record<string, unknown>) => {
@@ -54,7 +64,7 @@ function leafFor(spec: FieldSpec, cond: Condition): Record<string, unknown> {
       ? { OR: [{ NOT: inner }, put(null)] }
       : { NOT: inner };
   };
-  const wrapped = (frag: Record<string, unknown>) => (spec.wrap ? spec.wrap(frag) : frag);
+  const wrapped = (frag: Record<string, unknown>) => (spec.wrap && !unwrapped ? spec.wrap(frag) : frag);
 
   if (op === 'empty' || op === 'not_empty') {
     // A required column can never be NULL, so only an empty string can count as "empty" there.
@@ -116,7 +126,7 @@ function leafFor(spec: FieldSpec, cond: Condition): Record<string, unknown> {
         case 'yesterday': { const y = new Date(now); y.setDate(y.getDate() - 1); return wrapped(put({ gte: dayStart(y), lte: dayEnd(y) })); }
         case 'last_7': { const s = new Date(now); s.setDate(s.getDate() - 6); return wrapped(put({ gte: dayStart(s), lte: dayEnd(now) })); }
         case 'last_30': { const s = new Date(now); s.setDate(s.getDate() - 29); return wrapped(put({ gte: dayStart(s), lte: dayEnd(now) })); }
-        case 'this_month': return wrapped(put({ gte: new Date(now.getFullYear(), now.getMonth(), 1), lte: dayEnd(now) }));
+        case 'this_month': { const ist = new Date(now.getTime() + IST_MS); return wrapped(put({ gte: new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), 1) - IST_MS), lte: dayEnd(now) })); }
         case 'overdue': return wrapped(put({ lt: dayStart(now) }));
         case 'on': { const d = asDate(value); return wrapped(put({ gte: dayStart(d), lte: dayEnd(d) })); }
         case 'before': return wrapped(put({ lt: dayStart(asDate(value)) }));
@@ -137,7 +147,21 @@ function walk(node: Condition | Group, fields: FieldMap, depth: number, counter:
   if (++counter.n > MAX_NODES) throw new AppError('Filter is too large', 400);
   if (depth > MAX_DEPTH) throw new AppError('Filter groups are nested too deeply', 400);
   if ('children' in node) {
-    const parts = node.children.map((c) => walk(c, fields, depth + 1, counter)).filter(Boolean) as Record<string, unknown>[];
+    const parts: Record<string, unknown>[] = [];
+    const rows = new Map<string, { wrapAll: (f: Record<string, unknown>[]) => Record<string, unknown>; frags: Record<string, unknown>[] }>();
+    for (const c of node.children) {
+      const spec = !('children' in c) && node.logic === 'AND' ? fields[c.field] : undefined;
+      if (spec?.rowGroup && !NEGATIVE_OPS.has((c as Condition).op)) {
+        if (++counter.n > MAX_NODES) throw new AppError('Filter is too large', 400);
+        const entry = rows.get(spec.rowGroup.key) ?? { wrapAll: spec.rowGroup.wrapAll, frags: [] };
+        entry.frags.push(leafFor(spec, c as Condition, true));
+        rows.set(spec.rowGroup.key, entry);
+      } else {
+        const part = walk(c, fields, depth + 1, counter);
+        if (part) parts.push(part);
+      }
+    }
+    rows.forEach((e) => parts.push(e.wrapAll(e.frags)));
     if (!parts.length) return null;
     return node.logic === 'OR' ? { OR: parts } : { AND: parts };
   }
