@@ -26,6 +26,38 @@ function parseDateRange(req: AuthRequest) {
   return { fromDate, toDate };
 }
 
+/** Comma-separated query value (or repeated param) → list of non-empty strings. Lets every report filter take several values. */
+function idList(v: unknown): string[] {
+  const parts = Array.isArray(v) ? v : String(v ?? '').split(',');
+  return parts.map((x) => String(x).trim()).filter(Boolean);
+}
+
+/** Weekend = classes only on Sat/Sun (Sat+Sun, Sunday-only, or a custom Sat/Sun pick); everything else is a weekday batch. */
+function weekendWhere() {
+  return { OR: [{ dayPattern: { in: ['SAT_SUN', 'SUNDAY_ONLY'] as never[] } }, { dayPattern: 'CUSTOM' as never, customWeekdays: { in: [1, 64, 65] } }] };
+}
+function daysTypeWhere(v: unknown): Record<string, unknown> | null {
+  const t = idList(v);
+  if (t.length !== 1) return null; // none or both = no filter
+  return t[0] === 'WEEKEND' ? weekendWhere() : { NOT: weekendWhere() };
+}
+
+/** Builds the sub-batch (schedule) filter shared by the reports: batches, sub-batches, courses, trainers, sessions, weekday/weekend — each can hold several values. */
+function scheduleFilter(q: Record<string, unknown>): Record<string, unknown> {
+  const w: Record<string, unknown> = {};
+  const and: Record<string, unknown>[] = [];
+  const sched = idList(q.scheduleId), batches = idList(q.batchId), courses = idList(q.courseId), trainers = idList(q.trainerId), timing = idList(q.timing);
+  if (sched.length) w.id = { in: sched };
+  if (batches.length) w.batchId = { in: batches };
+  if (courses.length) w.courseId = { in: courses };
+  if (trainers.length) w.trainers = { some: { trainerId: { in: trainers } } };
+  if (timing.length) w.timing = { in: timing };
+  const dt = daysTypeWhere(q.daysType);
+  if (dt) and.push(dt);
+  if (and.length) w.AND = and;
+  return w;
+}
+
 export const productionReportsController = {
   // ── TRAINER REPORT ──────────────────────────────────────────────────────────
   // Per-trainer rollup: schedules assigned, students taught, KRA logs filed,
@@ -36,7 +68,7 @@ export const productionReportsController = {
       const { trainerId } = req.query;
 
       const assignments = await prisma.trainerAssignment.findMany({
-        where: trainerId ? { trainerId: String(trainerId) } : undefined,
+        where: idList(trainerId).length ? { trainerId: { in: idList(trainerId) } } : undefined,
         include: {
           trainer: { select: employeeSelect },
           schedule: {
@@ -114,13 +146,14 @@ export const productionReportsController = {
     try {
       const { batchId, courseId } = req.query;
       const where: Record<string, unknown> = {};
-      if (batchId) where.id = String(batchId);
-      if (courseId) where.schedules = { some: { courseId: String(courseId) } };
+      const sf = scheduleFilter({ courseId, daysType: req.query.daysType });
+      if (idList(batchId).length) where.id = { in: idList(batchId) };
+      if (Object.keys(sf).length) where.schedules = { some: sf };
       const batches = await prisma.batch.findMany({
         where: Object.keys(where).length ? where : undefined,
         include: {
           schedules: {
-            where: courseId ? { courseId: String(courseId) } : undefined,
+            where: Object.keys(sf).length ? sf : undefined,
             include: {
               course: { select: { id: true, name: true } },
               trainers: { include: { trainer: { select: employeeSelect } } },
@@ -168,17 +201,18 @@ export const productionReportsController = {
   async attendanceReport(req: AuthRequest, res: Response, next: NextFunction) {
     try {
       const { fromDate, toDate } = parseDateRange(req);
-      const { scheduleId, batchId, courseId, track, trainerId } = req.query;
+      const { scheduleId, batchId, courseId, track, trainerId, studentStatus, neverAttended } = req.query;
 
-      const scheduleWhere: Record<string, unknown> = {};
-      if (scheduleId) scheduleWhere.id = String(scheduleId);
-      if (batchId) scheduleWhere.batchId = String(batchId);
-      if (courseId) scheduleWhere.courseId = String(courseId);
-      if (trainerId) scheduleWhere.trainers = { some: { trainerId: String(trainerId) } };
+      const scheduleWhere = scheduleFilter(req.query);
 
       const enrollmentWhere: Record<string, unknown> = { status: 'ACTIVE' };
-      if (scheduleId || batchId || courseId || trainerId) enrollmentWhere.schedule = scheduleWhere;
-      if (track) enrollmentWhere.student = { track: String(track) };
+      if (Object.keys(scheduleWhere).length) enrollmentWhere.schedule = scheduleWhere;
+      const studentWhere: Record<string, unknown> = {};
+      if (idList(track).length) studentWhere.track = { in: idList(track) };
+      // Student status filter, e.g. INACTIVE (attendance < 60%) or ACTIVE,ENROLLED,ONBOARDED. Comma-separated.
+      const statuses = String(studentStatus || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (statuses.length) studentWhere.status = { in: statuses };
+      if (Object.keys(studentWhere).length) enrollmentWhere.student = studentWhere;
 
       const enrollments = await prisma.studentBatchEnrollment.findMany({
         where: enrollmentWhere,
@@ -192,14 +226,26 @@ export const productionReportsController = {
       const attendances = await prisma.studentAttendance.findMany({
         where: { studentId: { in: studentIds }, date: { gte: fromDate, lte: toDate } },
       });
+      // Attendance counts for the sub-batch the student is enrolled in (not their other sub-batches).
       const byStudent = new Map<string, typeof attendances>();
       for (const a of attendances) {
-        if (!byStudent.has(a.studentId)) byStudent.set(a.studentId, []);
-        byStudent.get(a.studentId)!.push(a);
+        const k = `${a.studentId}|${a.scheduleId}`;
+        if (!byStudent.has(k)) byStudent.set(k, []);
+        byStudent.get(k)!.push(a);
       }
 
-      const data = enrollments.map((e) => {
-        const records = byStudent.get(e.studentId) || [];
+      // "Never attended": no PRESENT/LATE record at all, EVER (ignores the date range).
+      let everPresent: Set<string> | null = null;
+      if (String(neverAttended) === '1' || String(neverAttended) === 'true') {
+        const ever = await prisma.studentAttendance.groupBy({
+          by: ['studentId', 'scheduleId'],
+          where: { studentId: { in: studentIds }, status: { in: ['PRESENT', 'LATE'] } },
+        });
+        everPresent = new Set(ever.map((x) => `${x.studentId}|${x.scheduleId}`));
+      }
+
+      const data = enrollments.filter((e) => !everPresent || !everPresent.has(`${e.studentId}|${e.scheduleId}`)).map((e) => {
+        const records = byStudent.get(`${e.studentId}|${e.scheduleId}`) || [];
         const present = records.filter((r) => r.status === 'PRESENT' || r.status === 'LATE').length;
         const absent = records.filter((r) => r.status === 'ABSENT').length;
         const total = records.length;
@@ -208,6 +254,8 @@ export const productionReportsController = {
           studentId: e.studentId,
           studentName: `${e.student.firstName} ${e.student.lastName}`,
           studentCode: e.student.studentCode,
+          phone: e.student.phone,
+          studentStatus: e.student.status,
           track: e.student.track,
           batchCode: e.schedule.batch.code,
           courseName: e.schedule.course.name,
@@ -230,13 +278,7 @@ export const productionReportsController = {
   // trainer comments and status. Filters: batch, course, session (timing), trainer.
   async comfortReport(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const { batchId, courseId, scheduleId, timing, trainerId } = req.query;
-      const scheduleWhere: Record<string, unknown> = {};
-      if (scheduleId) scheduleWhere.id = String(scheduleId);
-      if (batchId) scheduleWhere.batchId = String(batchId);
-      if (courseId) scheduleWhere.courseId = String(courseId);
-      if (timing) scheduleWhere.timing = String(timing);
-      if (trainerId) scheduleWhere.trainers = { some: { trainerId: String(trainerId) } };
+      const scheduleWhere = scheduleFilter(req.query);
 
       const enrollments = await prisma.studentBatchEnrollment.findMany({
         where: { status: { not: 'DROPPED' }, schedule: scheduleWhere },
@@ -661,7 +703,7 @@ export const productionReportsController = {
     try {
       const { batchId, scheduleId, courseId, track, trainerId, search } = req.query;
       const where: Record<string, unknown> = {};
-      if (track) where.track = String(track);
+      if (idList(track).length) where.track = { in: idList(track) };
       if (search) {
         where.OR = [
           { firstName: { contains: String(search) } },
@@ -669,14 +711,8 @@ export const productionReportsController = {
           { studentCode: { contains: String(search) } },
         ];
       }
-      if (batchId || scheduleId || courseId || trainerId) {
-        const scheduleWhere: Record<string, unknown> = {};
-        if (scheduleId) scheduleWhere.id = String(scheduleId);
-        if (batchId) scheduleWhere.batchId = String(batchId);
-        if (courseId) scheduleWhere.courseId = String(courseId);
-        if (trainerId) scheduleWhere.trainers = { some: { trainerId: String(trainerId) } };
-        where.enrollments = { some: { schedule: scheduleWhere } };
-      }
+      const scheduleWhere = scheduleFilter(req.query);
+      if (Object.keys(scheduleWhere).length) where.enrollments = { some: { schedule: scheduleWhere } };
       const students = await prisma.student.findMany({
         where, select: studentSelect, orderBy: { firstName: 'asc' }, take: 500,
       });
@@ -691,17 +727,13 @@ export const productionReportsController = {
     try {
       const { scheduleId, batchId, courseId, track, trainerId, from, to } = req.query;
       const where: Record<string, unknown> = {};
-      if (scheduleId) {
-        where.scheduleId = String(scheduleId);
-      } else if (batchId || courseId) {
-        const scheduleWhere: Record<string, unknown> = {};
-        if (batchId) scheduleWhere.batchId = String(batchId);
-        if (courseId) scheduleWhere.courseId = String(courseId);
+      const scheduleWhere = scheduleFilter({ scheduleId, batchId, courseId, daysType: req.query.daysType });
+      if (Object.keys(scheduleWhere).length) {
         const matching = await prisma.batchCourseSchedule.findMany({ where: scheduleWhere, select: { id: true } });
         where.scheduleId = { in: matching.map((s) => s.id) };
       }
-      if (track) where.track = String(track);
-      if (trainerId) where.trainerId = String(trainerId);
+      if (idList(track).length) where.track = { in: idList(track) };
+      if (idList(trainerId).length) where.trainerId = { in: idList(trainerId) };
       if (from || to) {
         where.date = {
           ...(from ? { gte: new Date(String(from)) } : {}),
