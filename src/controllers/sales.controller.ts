@@ -654,6 +654,24 @@ export const salesController = {
     } catch (err) { next(err); }
   },
 
+  /** Bulk soft-delete: removes the selected leads from every screen (data + history retained). Body: { leadIds: string[] } */
+  async bulkDeleteLeads(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const ids: string[] = Array.isArray(req.body?.leadIds) ? Array.from(new Set(req.body.leadIds.map(String))) : [];
+      if (!ids.length) throw new AppError('Select at least one lead', 400);
+      if (ids.length > 2000) throw new AppError('Select at most 2000 leads at a time', 400);
+      const live = await prisma.lead.findMany({ where: { id: { in: ids }, deletedAt: null }, select: { id: true } });
+      const liveIds = live.map((l) => l.id);
+      if (liveIds.length) {
+        await prisma.lead.updateMany({ where: { id: { in: liveIds } }, data: { deletedAt: new Date(), deletedById: req.user?.employeeId } });
+        await prisma.leadHistory.createMany({
+          data: liveIds.map((leadId) => ({ leadId, actorId: req.user?.employeeId || null, type: 'DELETED', summary: 'Lead removed from the screen (bulk remove, data retained)' })),
+        }).catch((e) => console.error('Bulk delete history failed', e));
+      }
+      res.json({ success: true, data: { removed: liveIds.length, skipped: ids.length - liveIds.length } });
+    } catch (err) { next(err); }
+  },
+
   /** Active courses — feeds the course dropdown on Log Activity / demo booking. */
   async courses(_req: AuthRequest, res: Response, next: NextFunction) {
     try {

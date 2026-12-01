@@ -54,6 +54,7 @@ router.put('/team-layout', requireModule('SALES', 'ADMIN'), salesTeamsController
 router.get('/leads', salesController.listLeads);
 router.post('/leads', requireModule('SALES', 'EDIT'), salesController.createLead);
 router.post('/leads/bulk', requireModule('SALES', 'EDIT'), salesController.bulkUploadLeads);
+router.post('/leads/bulk-delete', requireModule('SALES', 'ADMIN'), salesController.bulkDeleteLeads);
 router.get('/leads/:id', salesController.getLead);
 router.put('/leads/:id', requireModule('SALES', 'EDIT'), salesController.updateLead);
 router.delete('/leads/:id', requireModule('SALES', 'ADMIN'), salesController.deleteLead);
