@@ -119,6 +119,7 @@ router.get('/reports/students', productionReportsController.studentList);
 router.get('/reports/students/:studentId', productionReportsController.studentReport);
 router.get('/reports/comfort', productionReportsController.comfortReport);
 router.get('/reports/kra', productionReportsController.listKra);
+router.get('/reports/trainer-kra', productionReportsController.trainerKra);
 
 // Student Portfolio approvals — student fills it in the student portal, PM reviews here.
 router.get('/portfolios/pending', portfolioController.pending);

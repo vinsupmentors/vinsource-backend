@@ -753,6 +753,35 @@ export const productionReportsController = {
     } catch (err) { next(err); }
   },
 
+  // ── TRAINER KRA — batch KRAs (after completion) + "other work" posted from My Training ──
+  async trainerKra(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const { fromDate, toDate } = parseDateRange(req);
+      const trainers = idList(req.query.trainerId);
+      const scheduleWhere = scheduleFilter({ scheduleId: req.query.scheduleId, batchId: req.query.batchId, courseId: req.query.courseId, daysType: req.query.daysType });
+      const [batchKras, otherWork] = await Promise.all([
+        prisma.trainerBatchKra.findMany({
+          where: {
+            updatedAt: { gte: fromDate, lte: toDate },
+            ...(trainers.length ? { trainerId: { in: trainers } } : {}),
+            ...(Object.keys(scheduleWhere).length ? { schedule: scheduleWhere } : {}),
+          },
+          include: {
+            trainer: { select: employeeSelect },
+            schedule: { select: { id: true, code: true, timing: true, classesCompletedAt: true, batch: { select: { code: true } }, course: { select: { name: true } } } },
+          },
+          orderBy: { updatedAt: 'desc' },
+        }),
+        prisma.trainerOtherWork.findMany({
+          where: { date: { gte: fromDate, lte: toDate }, ...(trainers.length ? { trainerId: { in: trainers } } : {}) },
+          include: { trainer: { select: employeeSelect } },
+          orderBy: { date: 'desc' },
+        }),
+      ]);
+      res.json({ success: true, data: { batchKras, otherWork } });
+    } catch (err) { next(err); }
+  },
+
   // ── REPORT RECIPIENTS (settings) ────────────────────────────────────────────
   async listRecipients(req: AuthRequest, res: Response, next: NextFunction) {
     try {
