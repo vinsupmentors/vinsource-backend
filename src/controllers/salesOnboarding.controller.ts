@@ -102,19 +102,29 @@ export const salesOnboardingController = {
       const lead = await loadLead(req);
       const b = req.body || {};
       // The batch comes from the list Production has opened for onboarding — course, days, timing and mode all follow from it.
+      // The batch is optional: with none picked the lead is onboarded as "batch to be allotted" and Production assigns it later.
       const scheduleId = String(b.scheduleId || '').trim();
-      if (!scheduleId) throw new AppError('Choose the batch', 400);
-      const sched = await prisma.batchCourseSchedule.findUnique({
+      const sched = scheduleId ? await prisma.batchCourseSchedule.findUnique({
         where: { id: scheduleId },
         select: { id: true, code: true, timing: true, mode: true, dayPattern: true, status: true, openForOnboarding: true, course: { select: { name: true } }, batch: { select: { code: true } } },
-      });
-      if (!sched || !sched.openForOnboarding || sched.status === 'COMPLETED' || sched.status === 'CANCELLED') {
+      }) : null;
+      if (scheduleId && (!sched || !sched.openForOnboarding || sched.status === 'COMPLETED' || sched.status === 'CANCELLED')) {
         throw new AppError('That batch is not open for onboarding. Ask Production to open it.', 400);
       }
-      const courseName = sched.course.name;
-      const daysType = sched.dayPattern === 'SAT_SUN' || sched.dayPattern === 'SUNDAY_ONLY' ? 'WEEKEND' : 'WEEKDAY';
-      const timing = String(sched.timing);
-      const mode = String(sched.mode);
+      // Course as sold: the batch's course, its internship variant ("<course> - INT"), or a customised course with its own name.
+      const variant = String(b.courseVariant || '').toUpperCase();
+      const baseName = sched ? sched.course.name : String(b.courseName || '').trim().replace(/ - INT$/i, '');
+      if (!baseName) throw new AppError('Choose the course', 400);
+      let courseName = baseName;
+      if (variant === 'INT') courseName = `${baseName} - INT`;
+      else if (variant === 'CUSTOM') {
+        const custom = String(b.customCourseName || '').trim();
+        if (!custom) throw new AppError('Enter the name of the customised course', 400);
+        courseName = custom.slice(0, 150);
+      }
+      const daysType = !sched ? 'TBD' : sched.dayPattern === 'SAT_SUN' || sched.dayPattern === 'SUNDAY_ONLY' ? 'WEEKEND' : 'WEEKDAY';
+      const timing = sched ? String(sched.timing) : 'TBD';
+      const mode = sched ? String(sched.mode) : 'TBD';
       // Payment method is optional now — it is set later in the Fees section (stored as NOT_SET; the plan defaults to PART until then).
       const pmIn = String(b.paymentMethod || '').toUpperCase();
       const paymentMethod = PLAN_TYPE[pmIn] ? pmIn : 'NOT_SET';
@@ -156,13 +166,13 @@ export const salesOnboardingController = {
       });
       createdPlanId = plan.id;
       const onboarding = await prisma.leadOnboarding.create({
-        data: { leadId: lead.id, courseName, daysType, timing, mode, paymentMethod, scheduleId: sched.id, totalFee, registrationPaid, planId: plan.id, createdById: owner },
+        data: { leadId: lead.id, courseName, daysType, timing, mode, paymentMethod, scheduleId: sched?.id ?? null, totalFee, registrationPaid, planId: plan.id, createdById: owner },
       });
       createdObId = onboarding.id;
       await prisma.lead.update({ where: { id: lead.id }, data: { courseInterest: courseName } }).catch(() => {});
 
       let regAmount = 0;
-      let line = `Onboarded for ${courseName} · ${sched.batch.code}${sched.code ? ` (${sched.code})` : ''} · ${label(daysType)} · ${label(timing)} · ${label(mode)}${paymentMethod === 'NOT_SET' ? '' : ` · ${label(paymentMethod)} payment`}`;
+      let line = `Onboarded for ${courseName} · ${sched ? `${sched.batch.code}${sched.code ? ` (${sched.code})` : ''} · ${label(daysType)} · ${label(timing)} · ${label(mode)}` : 'batch to be allotted by Production'}${paymentMethod === 'NOT_SET' ? '' : ` · ${label(paymentMethod)} payment`}`;
       if (registrationPaid) {
         const { pay } = await addPayment(plan.id, req, emi ? 'DOWN_PAYMENT' : 'REGISTRATION_FEE');
         regAmount = pay.amount;
