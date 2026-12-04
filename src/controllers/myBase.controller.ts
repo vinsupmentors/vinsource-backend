@@ -270,6 +270,63 @@ export const myBaseController = {
     } catch (err) { next(err); }
   },
 
+  /** How many leads a person holds (movable vs enrolled) — shown before a full transfer. Query: ?fromEmployeeId= */
+  async transferPreview(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const from = String(req.query.fromEmployeeId || '');
+      if (!from) throw new AppError('Choose the person to transfer from', 400);
+      const [total, enrolled] = await Promise.all([
+        prisma.lead.count({ where: { assignedToId: from, deletedAt: null } }),
+        prisma.lead.count({ where: { assignedToId: from, deletedAt: null, status: 'ENROLLED' } }),
+      ]);
+      res.json({ success: true, data: { total, enrolled, movable: total - enrolled } });
+    } catch (err) { next(err); }
+  },
+
+  /** Move EVERY lead one person holds to another person. Body: { fromEmployeeId, toEmployeeId, showHistory?, includeEnrolled? } */
+  async transferAll(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const fromId = String(req.body?.fromEmployeeId || ''), toId = String(req.body?.toEmployeeId || '');
+      if (!fromId || !toId) throw new AppError('Choose both the person to transfer from and to', 400);
+      if (fromId === toId) throw new AppError('Choose two different people', 400);
+      const showHistory = req.body?.showHistory !== false; // default: the new owner sees the history
+      const includeEnrolled = req.body?.includeEnrolled === true;
+      const [from, to] = await Promise.all([
+        prisma.employee.findUnique({ where: { id: fromId }, select: { id: true, firstName: true, lastName: true } }),
+        prisma.employee.findUnique({ where: { id: toId }, select: { id: true, firstName: true, lastName: true, userId: true } }),
+      ]);
+      if (!from || !to) throw new AppError('Salesperson not found', 400);
+
+      const where = { assignedToId: fromId, deletedAt: null, ...(includeEnrolled ? {} : { status: { not: 'ENROLLED' as never } }) };
+      const ids = (await prisma.lead.findMany({ where, select: { id: true }, orderBy: { createdAt: 'asc' } })).map((l) => l.id);
+      if (!ids.length) throw new AppError(`${nameOf(from)} has no leads to transfer`, 400);
+
+      const now = new Date();
+      const actor = req.user?.employeeId || null;
+      for (let i = 0; i < ids.length; i += 1000) {
+        const chunk = ids.slice(i, i + 1000);
+        // eslint-disable-next-line no-await-in-loop
+        await prisma.lead.updateMany({ where: { id: { in: chunk } }, data: { assignedToId: toId, assignedAt: now, historyHiddenBefore: showHistory ? null : now } });
+        // eslint-disable-next-line no-await-in-loop
+        await prisma.salesTask.updateMany({ where: { leadId: { in: chunk }, status: 'OPEN', kind: { in: ['FOLLOW_UP', 'DEMO'] } }, data: { assignedToId: toId } });
+        // eslint-disable-next-line no-await-in-loop
+        await prisma.leadHistory.createMany({
+          data: chunk.map((leadId) => ({
+            leadId, actorId: actor, type: 'ASSIGNED', fromValue: nameOf(from), toValue: nameOf(to),
+            summary: `Transferred from ${nameOf(from)} to ${nameOf(to)} (all leads transfer) · history ${showHistory ? 'shown' : 'hidden'} for the new owner`,
+          })),
+        });
+      }
+      if (to.userId) {
+        await notificationService.create({
+          userId: to.userId, type: 'SYSTEM', title: 'Leads transferred to you',
+          message: `${ids.length} lead${ids.length === 1 ? '' : 's'} transferred to you from ${nameOf(from)}`, data: {},
+        }).catch(() => {});
+      }
+      res.json({ success: true, data: { transferred: ids.length, from: nameOf(from), to: nameOf(to) } });
+    } catch (err) { next(err); }
+  },
+
   /** Pull leads back from their owner into MyBase (selected leads, or everything matching a filter for one person). */
   async pull(req: AuthRequest, res: Response, next: NextFunction) {
     try {

@@ -135,6 +135,8 @@ router.get('/mybase/pool', requireModule('SALES', 'ADMIN'), myBaseController.poo
 router.get('/mybase/summary', requireModule('SALES', 'ADMIN'), myBaseController.summary);
 router.post('/mybase/count', requireModule('SALES', 'ADMIN'), myBaseController.count);
 router.post('/mybase/assign', requireModule('SALES', 'ADMIN'), myBaseController.assign);
+router.get('/mybase/transfer-preview', requireModule('SALES', 'ADMIN'), myBaseController.transferPreview);
+router.post('/mybase/transfer', requireModule('SALES', 'ADMIN'), myBaseController.transferAll);
 router.post('/mybase/pull', requireModule('SALES', 'ADMIN'), myBaseController.pull);
 router.get('/insights/report', requireModule('SALES', 'ADMIN'), salesWorkController.salesReport);
 router.get('/activity-feed', requireModule('SALES', 'ADMIN'), salesWorkController.activityFeed);
