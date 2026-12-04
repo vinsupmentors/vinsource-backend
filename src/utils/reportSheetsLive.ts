@@ -23,6 +23,9 @@ export function parseRange(q: { from?: unknown; to?: unknown }) {
 
 const fullName = (e: { firstName: string; lastName: string }) => `${e.firstName} ${e.lastName}`.trim();
 
+/** Employee codes left out of every Report Sheet (managers who hold leads but are not sales advisors). */
+const REPORT_EXCLUDED_CODES = ['V7080']; // Santhoskumar M
+
 interface Advisor { id: string; name: string; tl: string; bookingTarget: number; demoTarget: number }
 
 /** Everyone who works leads, with their Team Lead from the Sales team mapping (a TL is their own TL; unmapped → "Direct Reporting"). */
@@ -32,7 +35,10 @@ export async function loadAdvisors(extraIds: string[] = []): Promise<Map<string,
   for (const m of maps) tlOf.set(m.employeeId, [...(tlOf.get(m.employeeId) || []), m.tlId]);
   const tlIds = new Set(maps.map((m) => m.tlId));
   const emps = await prisma.employee.findMany({
-    where: { OR: [{ status: { in: ['ACTIVE', 'ON_PROBATION'] }, assignedLeads: { some: { deletedAt: null } } }, { id: { in: [...extraIds, ...tlOf.keys(), ...tlIds] } }] },
+    where: {
+      OR: [{ status: { in: ['ACTIVE', 'ON_PROBATION'] }, assignedLeads: { some: { deletedAt: null } } }, { id: { in: [...extraIds, ...tlOf.keys(), ...tlIds] } }],
+      employeeCode: { notIn: REPORT_EXCLUDED_CODES }, // managers who must not appear as advisors / TLs in the sheets
+    },
     select: { id: true, firstName: true, lastName: true },
   });
   const byId = new Map(emps.map((e) => [e.id, e]));
