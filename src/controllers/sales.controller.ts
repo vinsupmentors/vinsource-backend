@@ -377,6 +377,10 @@ export const salesController = {
           const scoutKeyForRow = (scoutRaw ? await scoutKeyByName(scoutRaw) : null) || defScout || null;
           if (scoutRaw && !scoutKeyForRow) warnings.push(`Lead Scout "${scoutRaw}" not in Config — left blank`);
           const rowSource = field(row, 'source') || defSource;
+          if (!rowSource) {
+            results.push({ row: rowNum, status: 'error', message: 'source is required (add a Source column or pick a default source)' });
+            continue;
+          }
           if (!dryRun) await ensureSource(rowSource);
 
           const assignedCode = field(row, 'assignedtocode');
@@ -537,6 +541,7 @@ export const salesController = {
       // Lead Scout is an accountability field — only Sales Admin may set it.
       const scoutKey = (await isSalesAdmin(req)) ? req.body.scoutKey : undefined;
       if (!name || !phone) throw new AppError('Name and phone are required', 400);
+      if (!source || !String(source).trim()) throw new AppError('Source is required — choose where this lead came from', 400);
       await assertNoDuplicateLead(phone);
       if (scoutKey && !(await leadConfig()).find('SCOUT', String(scoutKey))) throw new AppError('Unknown Lead Scout', 400);
       await ensureSource(source);
