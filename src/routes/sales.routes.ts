@@ -1,3 +1,4 @@
+import { salesTeamManagerController } from '../controllers/salesTeamManager.controller';
 import { salesTeamsController } from '../controllers/salesTeams.controller';
 import { demoFeedbackController } from '../controllers/demoFeedback.controller';
 import { Router } from 'express';
@@ -40,6 +41,8 @@ router.get('/emi/quote', salesOnboardingController.emiQuote);
 router.post('/installments/:id/pay', requireModule('SALES', 'EDIT'), uploadPaymentProof, salesOnboardingController.payInstallment);
 router.get('/payment-proofs/:id', salesOnboardingController.proof);
 router.get('/team', salesController.listTeam);
+router.get('/team-manager', requireModule('SALES', 'ADMIN'), salesTeamManagerController.overview);
+router.put('/team-manager', requireModule('SALES', 'ADMIN'), salesTeamManagerController.update);
 router.get('/team-map', requireModule('SALES', 'ADMIN'), salesTeamsController.list);
 router.put('/team-map', requireModule('SALES', 'ADMIN'), salesTeamsController.set);
 router.get('/presales', salesTeamsController.presales);

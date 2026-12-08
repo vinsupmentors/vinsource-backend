@@ -4657,3 +4657,10 @@ model MetaLeadEvent {
   @@index([status])
   @@index([createdAt])
 }
+
+/// Sales Team Manager view: each BDA's target weight (0.25 / 0.50 / 0.75 / 1). Effective target = base target x weight.
+model SalesBdaWeight {
+  employeeId String   @id
+  weight     Float    @default(1)
+  updatedAt  DateTime @updatedAt
+}
