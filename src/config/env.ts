@@ -31,6 +31,9 @@ export const config = {
   R2_ENDPOINT:          process.env.R2_ENDPOINT          || '', // https://<ACCOUNT_ID>.r2.cloudflarestorage.com
   R2_PUBLIC_URL:        process.env.R2_PUBLIC_URL        || '', // https://pub-xxxx.r2.dev
 
+  // Google review page students are sent to before downloading a certificate
+  GOOGLE_REVIEW_URL: process.env.GOOGLE_REVIEW_URL || '',
+
   // Email
   SMTP_HOST: process.env.SMTP_HOST || 'smtp.gmail.com',
   SMTP_PORT: parseInt(process.env.SMTP_PORT || '587', 10),

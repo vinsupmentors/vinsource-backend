@@ -10,6 +10,7 @@ import { resolveIpLocation } from '../utils/ipGeolocation';
 import { getOnboardingStatus } from '../utils/onboardingStatus';
 import { stampSignatureOntoPdf, generateFeeDeclarationPdf } from '../utils/pdfStamp';
 import { emailService } from '../services/email.service';
+import { config } from '../config/env';
 import { buildRenderData } from './certificateRequests.controller';
 
 const SIGNED_PDF_DIR = path.join(process.cwd(), 'uploads', 'onboarding-signed');
@@ -490,7 +491,10 @@ export const studentPortalController = {
         courseName: r.course?.name || null,
         feeApproved: !!r.feeApprovedAt,
         ldmApproved: !!r.ldmApprovedAt,
-        downloadable: !!(r.feeApprovedAt && r.ldmApprovedAt && r.certificateNo),
+        reviewed: !!r.reviewedAt,
+        reviewUrl: config.GOOGLE_REVIEW_URL || null,
+        downloadable: !!(r.feeApprovedAt && r.ldmApprovedAt && r.certificateNo && r.reviewedAt),
+        readyForReview: !!(r.feeApprovedAt && r.ldmApprovedAt && r.certificateNo),
         certificateNo: r.certificateNo,
         generatedAt: r.generatedAt,
       }));
@@ -503,9 +507,25 @@ export const studentPortalController = {
     try {
       const request = await prisma.studentCertificateRequest.findUnique({ where: { id: req.params.id } });
       if (!request || request.studentId !== getStudentId(req)) throw new AppError('Certificate not found', 404);
+      if (!request.reviewedAt) throw new AppError('Please submit your Google review before downloading the certificate', 403);
 
       const data = await buildRenderData(request.id);
       res.json({ success: true, data });
+    } catch (err) { next(err); }
+  },
+
+  /** Review checkpoint: body { rating 1-5, text >= 30 chars }. Unlocks the certificate download. */
+  async submitCertificateReview(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      const request = await prisma.studentCertificateRequest.findUnique({ where: { id: req.params.id } });
+      if (!request || request.studentId !== getStudentId(req)) throw new AppError('Certificate not found', 404);
+      if (!(request.feeApprovedAt && request.ldmApprovedAt && request.certificateNo)) throw new AppError('This certificate is not approved yet', 400);
+      const rating = Math.round(Number(req.body?.rating));
+      const text = String(req.body?.text || '').trim();
+      if (!(rating >= 1 && rating <= 5)) throw new AppError('Please give a star rating (1-5)', 400);
+      if (text.length < 30) throw new AppError('Your review must be at least 30 characters', 400);
+      await prisma.studentCertificateRequest.update({ where: { id: request.id }, data: { reviewRating: rating, reviewText: text.slice(0, 3000), reviewedAt: new Date() } });
+      res.json({ success: true });
     } catch (err) { next(err); }
   },
 

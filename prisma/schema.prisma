@@ -4156,6 +4156,11 @@ model StudentCertificateRequest {
   pdfUrl        String? // set the moment both approvals are in place
   generatedAt   DateTime?
 
+  /// Google-review checkpoint: the student must rate (1-5) and write 30+ characters before downloading.
+  reviewRating Int?
+  reviewText   String?   @db.Text
+  reviewedAt   DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

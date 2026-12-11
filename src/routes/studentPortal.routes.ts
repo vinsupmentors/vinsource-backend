@@ -20,6 +20,7 @@ router.get('/attendance', studentPortalController.myAttendance);
 router.get('/marks', studentPortalController.myMarks);
 router.get('/certificates', studentPortalController.myCertificates);
 router.get('/certificates/:id/render-data', studentPortalController.myCertificateRenderData);
+router.post('/certificates/:id/review', studentPortalController.submitCertificateReview);
 router.get('/placements', studentPortalController.myPlacements);
 router.get('/course-content', studentPortalController.courseContent);
 router.get('/day-material/:id/file', studentPortalController.dayMaterialFile);
